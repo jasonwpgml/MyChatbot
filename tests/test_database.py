@@ -1,0 +1,103 @@
+﻿import os
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import database as db
+
+
+def temporary_db(case):
+    fd, path = tempfile.mkstemp(dir=Path(__file__).parent, suffix=".sqlite")
+    os.close(fd)
+    case.addCleanup(os.unlink, path)
+    case.enterContext(patch.object(db, "DB_PATH", path))
+    db.init_db()
+
+
+class DatabaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary_db(self)
+
+    def test_blank_room(self):
+        for name in ("", " \t\n", "\u3000"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                db.create_chat_room(name)
+        self.assertEqual(db.get_chat_rooms(), [])
+
+    def test_role_and_missing_room(self):
+        rid = db.create_chat_room("room")
+        with self.assertRaises(ValueError):
+            db.add_message(rid, "typo", "lost from history")
+        for missing in (None, rid + 1):
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.add_message(missing, "user", "orphan")
+            db.clear_messages(missing)
+            db.delete_chat_room(missing)
+            self.assertEqual(db.get_messages(missing), [])
+        self.assertEqual(db.get_messages(rid), [])
+        self.assertEqual(len(db.get_chat_rooms()), 1)
+
+    def test_order_unicode_and_bound_parameters(self):
+        name = "한글 🐈 ' ; DROP TABLE message; --"
+        rid = db.create_chat_room(name)
+        db.create_chat_room("A")
+        self.assertEqual([r["name"] for r in db.get_chat_rooms()], [name, "A"])
+        contents = [name, "  e\u0301\n漢字  ", "A"]
+        for content in contents:
+            db.add_message(rid, "user", content)
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("UPDATE message SET create_date = '2026-01-01 00:00:00'")
+        self.assertEqual([m["content"] for m in db.get_messages(rid)], contents)
+
+    def test_cascade_and_clear_are_scoped(self):
+        a, b = [db.create_chat_room("same") for _ in range(2)]
+        for rid in (a, b):
+            db.add_message(rid, "assistant", "reply", "model")
+        db.delete_chat_room(a)
+        self.assertEqual(db.get_messages(a), [])
+        self.assertEqual(db.get_messages(b)[0]["model"], "model")
+        db.clear_messages(b)
+        self.assertEqual(db.get_messages(b), [])
+        self.assertEqual([r["id"] for r in db.get_chat_rooms()], [b])
+
+    def test_old_schema_migrates_once(self):
+        rid = db.create_chat_room("old")
+        db.add_message(rid, "user", "kept")
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE message DROP COLUMN model")
+        db.init_db()
+        db.init_db()
+        row, = db.get_messages(rid)
+        self.assertEqual((row["content"], row["model"]), ("kept", None))
+
+    def test_connections_closed_even_on_failure(self):
+        opened = []
+        connect = db.get_connection
+
+        def track():
+            opened.append(connect())
+            return opened[-1]
+
+        with patch.object(db, "get_connection", track):
+            db.init_db()
+            rid = db.create_chat_room("room")
+            db.get_chat_rooms()
+            db.add_message(rid, "user", "question")
+            db.get_messages(rid)
+            db.clear_messages(rid)
+            db.delete_chat_room(rid)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.add_message(rid, "user", "orphan")
+        for conn in opened:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                conn.execute("SELECT 1")
+
+    def test_setup_failure_closes_connection(self):
+        with patch.object(sqlite3, "connect") as connect:
+            connect.return_value.execute.side_effect = sqlite3.OperationalError
+            with self.assertRaises(sqlite3.OperationalError):
+                db.get_connection()
+            connect.return_value.close.assert_called_once()

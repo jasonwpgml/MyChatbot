@@ -1,0 +1,111 @@
+import os
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
+
+import database as db
+import page_1
+import page_4
+from tests.test_database import temporary_db
+
+
+class StopPage(Exception):
+    pass
+
+
+class ChatTests(unittest.TestCase):
+    def setUp(self):
+        temporary_db(self)
+        self.st = st = MagicMock()
+        st.stop.side_effect = StopPage
+        st.rerun.side_effect = StopPage
+        st.button.return_value = False
+        st.selectbox.return_value = "test-model"
+        st.radio.side_effect = lambda label, ids, index, **kw: ids[index]
+        st.session_state.__contains__.return_value = True
+        st.session_state.current_room_id = 999
+        st.chat_input.return_value = "  question  "
+        self.api = MagicMock()
+        self.create = self.api.OpenAI.return_value.__enter__.return_value.responses.create
+        self.enterContext(patch.dict(sys.modules, {
+            "streamlit": st, "openai": self.api, "dotenv": MagicMock(),
+        }))
+        self.enterContext(patch.dict(os.environ, OPENAI_API_KEY="synthetic"))
+
+    def test_blank_prompt_and_stale_selection(self):
+        self.st.chat_input.return_value = " \n\t"
+        page_1.main()
+        room, = db.get_chat_rooms()
+        self.assertEqual(room["name"], page_1.DEFAULT_ROOM_NAME)
+        self.assertEqual(self.st.session_state.current_room_id, room["id"])
+        self.assertEqual(db.get_messages(room["id"]), [])
+        self.api.OpenAI.assert_not_called()
+        self.assertTrue(self.st.button.call_args.kwargs["disabled"])
+
+    def test_duplicate_default_name_does_not_lock_second_room(self):
+        db.create_chat_room(page_1.DEFAULT_ROOM_NAME)
+        self.st.session_state.current_room_id = db.create_chat_room(page_1.DEFAULT_ROOM_NAME)
+        self.st.chat_input.return_value = None
+        page_1.main()
+        self.assertFalse(self.st.button.call_args.kwargs["disabled"])
+        labels = self.st.radio.call_args.kwargs["format_func"]
+        first, second = self.st.radio.call_args.args[1]
+        self.assertNotEqual(labels(first), labels(second))
+
+    def test_blank_room_warning(self):
+        self.st.text_input.return_value = "  \t"
+        self.st.button.side_effect = [True, False, False]
+        self.st.chat_input.return_value = None
+        page_1.main()
+        self.st.warning.assert_called_once()
+        self.assertEqual(len(db.get_chat_rooms()), 1)
+
+    def test_history_and_model(self):
+        rid = db.create_chat_room("one")
+        db.add_message(rid, "assistant", "old")
+        db.add_message(rid, "error", "excluded")
+        db.add_message(db.create_chat_room("two"), "user", "private")
+        self.create.return_value.output_text = "reply"
+        page_1.main()
+        self.create.assert_called_once_with(model="test-model", input=[
+            {"role": "assistant", "content": "old"},
+            {"role": "user", "content": "  question  "},
+        ])
+        row = db.get_messages(rid)[-1]
+        self.assertEqual((row["role"], row["content"], row["model"]),
+                         ("assistant", "reply", "test-model"))
+        self.api.OpenAI.return_value.__exit__.assert_called_once()
+
+    def check_failure(self):
+        with self.assertRaises(StopPage):
+            page_1.main()
+        user, error = db.get_messages(self.st.session_state.current_room_id)
+        self.assertEqual(user["content"], "  question  ")
+        self.assertEqual((error["role"], error["model"]), ("error", "test-model"))
+        self.st.error.assert_called_once_with(error["content"])
+
+    def test_failed_request(self):
+        self.create.side_effect = RuntimeError("offline")
+        self.check_failure()
+        self.api.OpenAI.return_value.__exit__.assert_called_once()
+
+    def test_no_text_in_response(self):
+        self.create.return_value.output_text = "   "
+        self.check_failure()
+
+
+class ExcelTests(unittest.TestCase):
+    def test_workbook_closes_on_success_and_read_failure(self):
+        for failure in (None, ValueError("bad sheet")):
+            st, pd = MagicMock(), MagicMock()
+            st.stop.side_effect = StopPage
+            st.columns.return_value = (MagicMock(), MagicMock())
+            pd.read_excel.side_effect = failure
+            with patch.dict(sys.modules, {"streamlit": st, "pandas": pd}):
+                if failure:
+                    with self.assertRaises(StopPage):
+                        page_4.main()
+                    st.error.assert_called_once()
+                else:
+                    page_4.main()
+                pd.ExcelFile.return_value.__exit__.assert_called_once()

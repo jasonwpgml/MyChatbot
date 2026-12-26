@@ -8,6 +8,7 @@ ERD (Agent/ERD.drawio) 기준:
 """
 
 import sqlite3
+from contextlib import closing
 
 DB_PATH = "chatbot.db"
 
@@ -16,14 +17,18 @@ def get_connection():
     # SQLite는 외래 키 제약이 기본으로 꺼져 있으므로 연결마다 켜 준다.
     # (채팅방 삭제 시 메시지 CASCADE 삭제에 필요)
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
 def init_db():
     """필요한 테이블이 없으면 자동 생성한다. (요구사항 2)"""
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS chat_room (
@@ -55,7 +60,9 @@ def init_db():
 
 def create_chat_room(name):
     """채팅방을 생성하고 새 채팅방의 id를 반환한다."""
-    with get_connection() as conn:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Room name must contain non-whitespace text")
+    with closing(get_connection()) as conn, conn:
         cursor = conn.execute(
             "INSERT INTO chat_room (name) VALUES (?)", (name,)
         )
@@ -64,7 +71,7 @@ def create_chat_room(name):
 
 def get_chat_rooms():
     """모든 채팅방을 생성 순서대로 반환한다."""
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         rows = conn.execute(
             "SELECT id, name, create_date FROM chat_room ORDER BY id"
         ).fetchall()
@@ -73,13 +80,13 @@ def get_chat_rooms():
 
 def delete_chat_room(room_id):
     """채팅방을 삭제한다. 소속 메시지는 CASCADE로 함께 삭제된다."""
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         conn.execute("DELETE FROM chat_room WHERE id = ?", (room_id,))
 
 
 def clear_messages(room_id):
     """해당 채팅방의 메시지만 모두 삭제한다. 채팅방 자체는 유지된다."""
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         conn.execute("DELETE FROM message WHERE chat_room_id = ?", (room_id,))
 
 
@@ -89,7 +96,9 @@ def add_message(room_id, role, content, model=None):
     role은 'user', 'assistant' 또는 'error'(API 호출 실패 기록).
     model은 답변을 생성한(또는 생성에 실패한) GPT 모델 이름. 사용자 메시지는 None.
     """
-    with get_connection() as conn:
+    if role not in ("user", "assistant", "error"):
+        raise ValueError("Invalid message role")
+    with closing(get_connection()) as conn, conn:
         conn.execute(
             "INSERT INTO message (chat_room_id, role, content, model) "
             "VALUES (?, ?, ?, ?)",
@@ -103,7 +112,7 @@ def get_messages(room_id):
     create_date는 초 단위라 같은 초에 저장된 메시지의 순서가 뒤섞일 수
     있으므로, 항상 증가하는 id를 정렬 기준으로 사용한다.
     """
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         rows = conn.execute(
             "SELECT id, role, content, model, create_date FROM message "
             "WHERE chat_room_id = ? ORDER BY id",
