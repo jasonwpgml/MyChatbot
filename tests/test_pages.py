@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from contextlib import closing
 from unittest.mock import MagicMock, patch
 
 import database as db
@@ -40,6 +41,37 @@ class ChatTests(unittest.TestCase):
         self.assertIn("OPENAI_API_KEY", self.st.error.call_args.args[0])
         self.st.chat_input.assert_not_called()
         self.api.OpenAI.assert_not_called()
+
+    def test_whitespace_key_stops_before_chat(self):
+        os.environ["OPENAI_API_KEY"] = " \t "
+        self.st.chat_input.return_value = None
+        with self.assertRaises(StopPage):
+            page_1.main()
+        self.st.error.assert_called_once()
+        self.st.chat_input.assert_not_called()
+        self.api.OpenAI.assert_not_called()
+
+    def test_invalid_timestamp_does_not_hide_history(self):
+        rid = db.create_chat_room("one")
+        db.add_message(rid, "user", "first")
+        db.add_message(rid, "assistant", "second")
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("UPDATE message SET create_date = 'bad date' WHERE role = 'user'")
+        self.st.chat_input.return_value = None
+        page_1.main()
+        self.st.caption.assert_any_call("시간 정보 없음")
+        self.assertEqual([c.args[0] for c in self.st.markdown.call_args_list],
+                         ["first", "second"])
+
+    def test_literal_room_name_matches_generated_label(self):
+        first = db.create_chat_room("same")
+        db.create_chat_room("same")
+        db.create_chat_room(f"same (#{first})")
+        self.st.chat_input.return_value = None
+        page_1.main()
+        radio = self.st.radio.call_args
+        labels = [radio.kwargs["format_func"](rid) for rid in radio.args[1]]
+        self.assertEqual(len(set(labels)), len(labels))
 
     def test_blank_prompt_and_stale_selection(self):
         self.st.chat_input.return_value = " \n\t"

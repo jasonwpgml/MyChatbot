@@ -17,8 +17,11 @@ AVAILABLE_MODELS = [
 
 def format_time(utc_str):
     """DB의 UTC 시각 문자열을 로컬 시간 'YYYY-MM-DD HH:MM' 형식으로 변환한다."""
-    dt = datetime.strptime(utc_str, "%Y-%m-%d %H:%M:%S")
-    return dt.replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    try:
+        dt = datetime.strptime(utc_str, "%Y-%m-%d %H:%M:%S")
+        return dt.replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "시간 정보 없음"
 
 
 def main():
@@ -33,7 +36,7 @@ def main():
     db.init_db()
 
     # --- API 키 확인 (요구사항 1-5) ---
-    if not os.getenv("OPENAI_API_KEY"):
+    if not os.getenv("OPENAI_API_KEY", "").strip():
         st.error(
             "OPENAI_API_KEY가 설정되지 않았습니다.\n\n"
             "프로젝트 폴더에 `.env` 파일을 만들고 키를 입력해 주세요. "
@@ -51,6 +54,16 @@ def main():
     room_ids = [room["id"] for room in rooms]
     room_names = {room["id"]: room["name"] for room in rooms}
     name_counts = Counter(room_names.values())
+
+    def room_label(rid):
+        name = room_names[rid]
+        if name_counts[name] == 1:
+            return name
+        # 사용자가 직접 입력한 이름과도 구분한다.
+        label = f"{name} (#{rid})"
+        while label in name_counts:
+            label += f" (#{rid})"
+        return label
 
     # 선택된 채팅방 id는 session_state에 보관한다.
     # (삭제 등으로 더 이상 존재하지 않으면 첫 번째 방으로 되돌린다)
@@ -86,10 +99,7 @@ def main():
             "채팅방 목록",
             room_ids,
             index=room_ids.index(st.session_state.current_room_id),
-            format_func=lambda rid: (
-                f"{room_names[rid]} (#{rid})"
-                if name_counts[room_names[rid]] > 1 else room_names[rid]
-            ),
+            format_func=room_label,
         )
         st.session_state.current_room_id = selected_id
 
