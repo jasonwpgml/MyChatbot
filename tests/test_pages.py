@@ -32,6 +32,15 @@ class ChatTests(unittest.TestCase):
         }))
         self.enterContext(patch.dict(os.environ, OPENAI_API_KEY="synthetic"))
 
+    def test_missing_key_stops_before_chat(self):
+        del os.environ["OPENAI_API_KEY"]
+        with self.assertRaises(StopPage):
+            page_1.main()
+        self.st.error.assert_called_once()
+        self.assertIn("OPENAI_API_KEY", self.st.error.call_args.args[0])
+        self.st.chat_input.assert_not_called()
+        self.api.OpenAI.assert_not_called()
+
     def test_blank_prompt_and_stale_selection(self):
         self.st.chat_input.return_value = " \n\t"
         page_1.main()
@@ -84,6 +93,12 @@ class ChatTests(unittest.TestCase):
         self.assertEqual((error["role"], error["model"]), ("error", "test-model"))
         self.st.error.assert_called_once_with(error["content"])
 
+    def test_client_initialization_failure_preserves_prompt(self):
+        self.api.OpenAI.side_effect = RuntimeError("client unavailable")
+        self.check_failure()
+        self.create.assert_not_called()
+        self.assertIn("client unavailable", self.st.error.call_args.args[0])
+
     def test_failed_request(self):
         self.create.side_effect = RuntimeError("offline")
         self.check_failure()
@@ -95,11 +110,24 @@ class ChatTests(unittest.TestCase):
 
 
 class ExcelTests(unittest.TestCase):
+    def test_no_worksheets_closes_without_reading(self):
+        st, pd = MagicMock(), MagicMock()
+        st.stop.side_effect = StopPage
+        pd.ExcelFile.return_value.sheet_names = []
+        with patch.dict(sys.modules, {"streamlit": st, "pandas": pd}):
+            with self.assertRaises(StopPage):
+                page_4.main()
+        st.warning.assert_called_once()
+        st.selectbox.assert_not_called()
+        pd.read_excel.assert_not_called()
+        pd.ExcelFile.return_value.__exit__.assert_called_once()
+
     def test_workbook_closes_on_success_and_read_failure(self):
         for failure in (None, ValueError("bad sheet")):
             st, pd = MagicMock(), MagicMock()
             st.stop.side_effect = StopPage
             st.columns.return_value = (MagicMock(), MagicMock())
+            pd.ExcelFile.return_value.sheet_names = ["Sheet1"]
             pd.read_excel.side_effect = failure
             with patch.dict(sys.modules, {"streamlit": st, "pandas": pd}):
                 if failure:

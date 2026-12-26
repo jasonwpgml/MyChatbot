@@ -18,7 +18,12 @@ def main():
         st.stop()
 
     with excel_file:
-        sheet_name = st.selectbox("시트", excel_file.sheet_names)
+        sheet_names = excel_file.sheet_names
+        if not sheet_names:
+            st.warning("이 파일에 읽을 수 있는 시트가 없습니다.")
+            st.stop()
+
+        sheet_name = st.selectbox("시트", sheet_names)
 
         try:
             df = pd.read_excel(excel_file, sheet_name=sheet_name)
