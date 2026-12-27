@@ -131,6 +131,15 @@ class ChatTests(unittest.TestCase):
         self.create.assert_not_called()
         self.assertIn("client unavailable", self.st.error.call_args.args[0])
 
+    def test_api_key_in_exception_is_not_displayed_or_saved(self):
+        key = "sk-synthetic-test-only"
+        os.environ["OPENAI_API_KEY"] = key
+        self.create.side_effect = RuntimeError(f"Invalid header: Bearer {key}")
+        self.check_failure()
+        displayed = self.st.error.call_args.args[0]
+        self.assertNotIn(key, displayed)
+        self.assertIn("Invalid header", displayed)
+
     def test_failed_request(self):
         self.create.side_effect = RuntimeError("offline")
         self.check_failure()

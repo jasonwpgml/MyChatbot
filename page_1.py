@@ -36,7 +36,8 @@ def main():
     db.init_db()
 
     # --- API 키 확인 (요구사항 1-5) ---
-    if not os.getenv("OPENAI_API_KEY", "").strip():
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
         st.error(
             "OPENAI_API_KEY가 설정되지 않았습니다.\n\n"
             "프로젝트 폴더에 `.env` 파일을 만들고 키를 입력해 주세요. "
@@ -175,7 +176,8 @@ def main():
                         raise ValueError("모델이 텍스트 답변을 반환하지 않았습니다.")
                 except Exception as error:
                     # 오류 내용도 메시지로 저장해 대화 기록에 남긴다.
-                    error_text = f"API 호출에 실패했습니다: {error}"
+                    detail = str(error).replace(api_key, "[REDACTED]")
+                    error_text = f"API 호출에 실패했습니다: {detail}"
                     db.add_message(current_room_id, "error", error_text, model=gpt_model)
                     st.error(error_text)
                     st.stop()

@@ -73,6 +73,16 @@ class DatabaseTests(unittest.TestCase):
         row, = db.get_messages(rid)
         self.assertEqual((row["content"], row["model"]), ("kept", None))
 
+    def test_existing_uppercase_model_column_survives_startup(self):
+        rid = db.create_chat_room("legacy")
+        db.add_message(rid, "assistant", "reply", "old-model")
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE message RENAME COLUMN model TO MODEL")
+        db.init_db()
+        db.add_message(rid, "assistant", "next", "new-model")
+        self.assertEqual([row["model"] for row in db.get_messages(rid)],
+                         ["old-model", "new-model"])
+
     def test_connections_closed_even_on_failure(self):
         opened = []
         connect = db.get_connection

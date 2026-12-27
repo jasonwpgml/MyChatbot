@@ -53,7 +53,7 @@ def init_db():
             """
         )
         # 마이그레이션: model 컬럼이 없는 기존 DB에 컬럼을 추가한다.
-        columns = [row["name"] for row in conn.execute("PRAGMA table_info(message)")]
+        columns = {row["name"].lower() for row in conn.execute("PRAGMA table_info(message)")}
         if "model" not in columns:
             conn.execute("ALTER TABLE message ADD COLUMN model TEXT")
 
@@ -114,7 +114,7 @@ def get_messages(room_id):
     """
     with closing(get_connection()) as conn, conn:
         rows = conn.execute(
-            "SELECT id, role, content, model, create_date FROM message "
+            "SELECT id, role, content, model AS model, create_date FROM message "
             "WHERE chat_room_id = ? ORDER BY id",
             (room_id,),
         ).fetchall()
