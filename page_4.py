@@ -18,7 +18,11 @@ def main():
         st.stop()
 
     with excel_file:
-        sheet_names = excel_file.sheet_names
+        try:
+            sheet_names = excel_file.sheet_names
+        except Exception as error:
+            st.error(f"시트 목록을 불러올 수 없습니다: {error}")
+            st.stop()
         if not sheet_names:
             st.warning("이 파일에 읽을 수 있는 시트가 없습니다.")
             st.stop()

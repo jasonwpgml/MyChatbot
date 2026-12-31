@@ -160,23 +160,26 @@ def main():
         history = [
             {"role": m["role"], "content": m["content"]}
             for m in db.get_messages(current_room_id)
-            if m["role"] in ("user", "assistant")
+            if m["role"] in ("user", "assistant") and isinstance(m["content"], str)
         ]
 
         with st.chat_message("assistant"):
             with st.spinner("답변을 생성하는 중입니다..."):
                 try:
-                    with OpenAI() as client:
+                    with OpenAI(api_key=api_key) as client:
                         response = client.responses.create(
                             model=gpt_model,
                             input=history,
                         )
                     answer = response.output_text
-                    if not answer or not answer.strip():
+                    if not isinstance(answer, str) or not answer.strip():
                         raise ValueError("모델이 텍스트 답변을 반환하지 않았습니다.")
+                    # 화면 표시와 SQLite 저장 전에 UTF-8 변환 가능 여부를 확인한다.
+                    answer.encode("utf-8")
                 except Exception as error:
                     # 오류 내용도 메시지로 저장해 대화 기록에 남긴다.
                     detail = str(error).replace(api_key, "[REDACTED]")
+                    detail = detail.encode("utf-8", errors="backslashreplace").decode("utf-8")
                     error_text = f"API 호출에 실패했습니다: {detail}"
                     db.add_message(current_room_id, "error", error_text, model=gpt_model)
                     st.error(error_text)

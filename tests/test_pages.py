@@ -15,6 +15,39 @@ class StopPage(Exception):
 
 
 class ChatTests(unittest.TestCase):
+    def test_unpaired_surrogate_reply_is_recorded_as_failure(self):
+        self.create.return_value.output_text = "bad\ud800reply"
+        self.check_failure()
+
+    def test_unpaired_surrogate_in_error_preserves_readable_detail(self):
+        self.create.side_effect = RuntimeError("bad path \udcff")
+        self.check_failure()
+        self.assertIn("bad path", self.st.error.call_args.args[0])
+
+    def test_client_receives_trimmed_key(self):
+        os.environ["OPENAI_API_KEY"] = "  synthetic-key\r\n"
+        self.create.return_value.output_text = "reply"
+        page_1.main()
+        self.api.OpenAI.assert_called_once_with(api_key="synthetic-key")
+
+    def test_binary_reply_is_recorded_as_failure(self):
+        self.create.return_value.output_text = b"invalid"
+        self.check_failure()
+
+    def test_binary_legacy_content_does_not_break_request_serialization(self):
+        import json
+
+        rid = db.create_chat_room("legacy")
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("INSERT INTO message (chat_room_id, role, content) VALUES (?, 'user', X'FF')",
+                         (rid,))
+        db.add_message(rid, "assistant", "valid")
+        self.create.return_value.output_text = "reply"
+        page_1.main()
+        history = self.create.call_args.kwargs["input"]
+        json.dumps(history)
+        self.assertEqual([m["content"] for m in history], ["valid", "  question  "])
+
     def setUp(self):
         temporary_db(self)
         self.st = st = MagicMock()
@@ -151,6 +184,20 @@ class ChatTests(unittest.TestCase):
 
 
 class ExcelTests(unittest.TestCase):
+    def test_unreadable_sheet_list_closes_and_reports_error(self):
+        from unittest.mock import PropertyMock
+
+        st, pd = MagicMock(), MagicMock()
+        st.stop.side_effect = StopPage
+        workbook = pd.ExcelFile.return_value
+        type(workbook).sheet_names = PropertyMock(side_effect=ValueError("bad metadata"))
+        with patch.dict(sys.modules, {"streamlit": st, "pandas": pd}):
+            with self.assertRaises(StopPage):
+                page_4.main()
+        st.error.assert_called_once()
+        st.selectbox.assert_not_called()
+        workbook.__exit__.assert_called_once()
+
     def test_no_worksheets_closes_without_reading(self):
         st, pd = MagicMock(), MagicMock()
         st.stop.side_effect = StopPage

@@ -19,6 +19,8 @@ def get_connection():
     conn = sqlite3.connect(DB_PATH)
     try:
         conn.row_factory = sqlite3.Row
+        # 손상된 TEXT 한 건 때문에 전체 대화 조회가 실패하지 않도록 한다.
+        conn.text_factory = lambda raw: raw.decode("utf-8", errors="replace")
         conn.execute("PRAGMA foreign_keys = ON")
     except Exception:
         conn.close()
@@ -73,7 +75,8 @@ def get_chat_rooms():
     """모든 채팅방을 생성 순서대로 반환한다."""
     with closing(get_connection()) as conn, conn:
         rows = conn.execute(
-            "SELECT id, name, create_date FROM chat_room ORDER BY id"
+            "SELECT id AS id, name AS name, create_date AS create_date "
+            "FROM chat_room ORDER BY id"
         ).fetchall()
         return [dict(row) for row in rows]
 
@@ -98,6 +101,8 @@ def add_message(room_id, role, content, model=None):
     """
     if role not in ("user", "assistant", "error"):
         raise ValueError("Invalid message role")
+    if not isinstance(content, str):
+        raise ValueError("Message content must be text")
     with closing(get_connection()) as conn, conn:
         conn.execute(
             "INSERT INTO message (chat_room_id, role, content, model) "
@@ -114,7 +119,8 @@ def get_messages(room_id):
     """
     with closing(get_connection()) as conn, conn:
         rows = conn.execute(
-            "SELECT id, role, content, model AS model, create_date FROM message "
+            "SELECT id AS id, role AS role, content AS content, model AS model, "
+            "create_date AS create_date FROM message "
             "WHERE chat_room_id = ? ORDER BY id",
             (room_id,),
         ).fetchall()

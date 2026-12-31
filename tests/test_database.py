@@ -18,6 +18,39 @@ def temporary_db(case):
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_binary_message_cannot_poison_chat_history(self):
+        rid = db.create_chat_room("room")
+        with self.assertRaises(ValueError):
+            db.add_message(rid, "user", b"binary")
+        self.assertEqual(db.get_messages(rid), [])
+
+    def test_mixed_case_legacy_columns_keep_public_keys(self):
+        rid = db.create_chat_room("legacy")
+        db.add_message(rid, "user", "hello")
+        with closing(db.get_connection()) as conn, conn:
+            for table, columns in (
+                ("chat_room", ("id", "name", "create_date")),
+                ("message", ("id", "role", "content", "create_date")),
+            ):
+                for column in columns:
+                    conn.execute(f"ALTER TABLE {table} RENAME COLUMN {column} TO {column.upper()}")
+        db.init_db()
+        room, = db.get_chat_rooms()
+        message, = db.get_messages(rid)
+        self.assertEqual(set(room), {"id", "name", "create_date"})
+        self.assertEqual(set(message), {"id", "role", "content", "model", "create_date"})
+
+    def test_invalid_utf8_text_does_not_block_history(self):
+        rid = db.create_chat_room("room")
+        db.add_message(rid, "user", "original")
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("UPDATE message SET content = CAST(X'61FF62' AS TEXT)")
+        db.add_message(rid, "assistant", "intact")
+        self.assertEqual([m["content"] for m in db.get_messages(rid)], ["a\ufffdb", "intact"])
+        with closing(db.get_connection()) as conn:
+            self.assertEqual(conn.execute("SELECT hex(content) FROM message ORDER BY id").fetchone()[0],
+                             "61FF62")
+
     def setUp(self):
         temporary_db(self)
 
