@@ -32,7 +32,14 @@ def main():
     st.title("💬 AI 챗봇")
     st.caption("저의 챗봇과 이야기를 나눠 보세요. 대화는 SQLite에 저장되어 다시 실행해도 유지됩니다.")
 
-    load_dotenv()
+    try:
+        load_dotenv(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        st.error(".env 파일을 읽을 수 없습니다. UTF-8 형식으로 저장해 주세요.")
+        st.stop()
+    except OSError:
+        st.error(".env 파일을 읽을 수 없습니다. 파일 경로와 읽기 권한을 확인해 주세요.")
+        st.stop()
     db.init_db()
 
     # --- API 키 확인 (요구사항 1-5) ---

@@ -11,18 +11,21 @@ def main():
         st.info("엑셀 파일을 업로드하세요.")
         st.stop()
 
+    def report_error(message, error):
+        detail = str(error).encode("utf-8", errors="backslashreplace").decode("utf-8")
+        st.error(f"{message}: {detail}")
+        st.stop()
+
     try:
         excel_file = pd.ExcelFile(uploaded_file)
     except Exception as error:
-        st.error(f"파일을 읽을 수 없습니다: {error}")
-        st.stop()
+        report_error("파일을 읽을 수 없습니다", error)
 
     with excel_file:
         try:
             sheet_names = excel_file.sheet_names
         except Exception as error:
-            st.error(f"시트 목록을 불러올 수 없습니다: {error}")
-            st.stop()
+            report_error("시트 목록을 불러올 수 없습니다", error)
         if not sheet_names:
             st.warning("이 파일에 읽을 수 있는 시트가 없습니다.")
             st.stop()
@@ -32,8 +35,7 @@ def main():
         try:
             df = pd.read_excel(excel_file, sheet_name=sheet_name)
         except Exception as error:
-            st.error(f"시트 데이터를 불러올 수 없습니다: {error}")
-            st.stop()
+            report_error("시트 데이터를 불러올 수 없습니다", error)
 
     st.caption(f"{uploaded_file.name} / {sheet_name}")
 
@@ -44,7 +46,10 @@ def main():
     if df.empty:
         st.warning("선택한 시트에 데이터가 없습니다.")
     else:
-        st.dataframe(df, hide_index=True)
+        try:
+            st.dataframe(df, hide_index=True)
+        except (OverflowError, ValueError, TypeError) as error:
+            report_error("시트 데이터를 표시할 수 없습니다", error)
 
 
 if __name__ == "__main__":

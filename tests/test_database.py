@@ -18,6 +18,55 @@ def temporary_db(case):
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_boolean_id_cannot_target_first_room(self):
+        rid = db.create_chat_room("first")
+        db.add_message(rid, "user", "keep")
+        for operation, args in (
+            (db.get_messages, ()), (db.add_message, ("user", "wrong")),
+            (db.clear_messages, ()), (db.delete_chat_room, ()),
+        ):
+            with self.subTest(operation=operation.__name__), self.assertRaises(ValueError):
+                operation(True, *args)
+        self.assertEqual([m["content"] for m in db.get_messages(rid)], ["keep"])
+
+    def test_binary_model_is_not_stored_as_blob(self):
+        rid = db.create_chat_room("room")
+        with self.assertRaises(ValueError):
+            db.add_message(rid, "assistant", "answer", b"\xff")
+        self.assertEqual(db.get_messages(rid), [])
+
+    def test_concurrent_model_migration(self):
+        rid = db.create_chat_room("old")
+        db.add_message(rid, "user", "kept")
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE message DROP COLUMN model")
+
+        # Another session finishes migration after the first schema inspection.
+        connect = db.get_connection
+        migrated = []
+        with closing(connect()) as first:
+            def interleave(sql):
+                if sql.startswith("ALTER TABLE"):
+                    with closing(connect()) as other, other:
+                        other.execute("ALTER TABLE message ADD COLUMN model TEXT")
+                    migrated.append(True)
+
+            first.set_trace_callback(interleave)
+            with patch.object(db, "get_connection", return_value=first):
+                db.init_db()
+        self.assertEqual(migrated, [True])
+        row, = db.get_messages(rid)
+        self.assertEqual((row["content"], row["model"]), ("kept", None))
+
+    def test_read_only_migration_still_raises(self):
+        with closing(db.get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE message DROP COLUMN model")
+        first = db.get_connection()
+        first.execute("PRAGMA query_only = ON")
+        with patch.object(db, "get_connection", return_value=first):
+            with self.assertRaises(sqlite3.OperationalError):
+                db.init_db()
+
     def test_binary_message_cannot_poison_chat_history(self):
         rid = db.create_chat_room("room")
         with self.assertRaises(ValueError):

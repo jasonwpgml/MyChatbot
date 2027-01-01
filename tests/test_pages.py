@@ -15,6 +15,40 @@ class StopPage(Exception):
 
 
 class ChatTests(unittest.TestCase):
+    def test_unreadable_config_stops_before_chat(self):
+        sys.modules["dotenv"].load_dotenv.side_effect = PermissionError(
+            13, "Access denied", r"C:\private\config"
+        )
+        with self.assertRaises(StopPage):
+            page_1.main()
+        self.assertIn(".env", self.st.error.call_args.args[0])
+        self.assertNotIn("private", self.st.error.call_args.args[0])
+        self.api.OpenAI.assert_not_called()
+
+    def test_bom_prefixed_config_loads_first_key(self):
+        del os.environ["OPENAI_API_KEY"]
+        data = b"\xef\xbb\xbfOPENAI_API_KEY=synthetic-bom\r\n"
+
+        def load_config(encoding="utf-8"):
+            key, value = data.decode(encoding).splitlines()[0].split("=", 1)
+            os.environ[key] = value
+
+        sys.modules["dotenv"].load_dotenv.side_effect = load_config
+        self.create.return_value.output_text = "reply"
+        page_1.main()
+        self.api.OpenAI.assert_called_once_with(api_key="synthetic-bom")
+
+    def test_invalid_utf8_config_stops_without_exposing_content(self):
+        data = b"private-value\xff"
+        sys.modules["dotenv"].load_dotenv.side_effect = UnicodeDecodeError(
+            "utf-8", data, len(data) - 1, len(data), "invalid byte"
+        )
+        with self.assertRaises(StopPage):
+            page_1.main()
+        self.assertIn("UTF-8", self.st.error.call_args.args[0])
+        self.assertNotIn("private-value", self.st.error.call_args.args[0])
+        self.api.OpenAI.assert_not_called()
+
     def test_unpaired_surrogate_reply_is_recorded_as_failure(self):
         self.create.return_value.output_text = "bad\ud800reply"
         self.check_failure()
@@ -184,6 +218,29 @@ class ChatTests(unittest.TestCase):
 
 
 class ExcelTests(unittest.TestCase):
+    def test_unencodable_workbook_error_can_be_displayed(self):
+        st, pd = MagicMock(), MagicMock()
+        st.stop.side_effect = StopPage
+        st.error.side_effect = lambda text: text.encode("utf-8")
+        pd.ExcelFile.side_effect = ValueError("bad filename \udcff")
+        with patch.dict(sys.modules, {"streamlit": st, "pandas": pd}):
+            with self.assertRaises(StopPage):
+                page_4.main()
+        self.assertIn("bad filename", st.error.call_args.args[0])
+
+    def test_table_conversion_failure_reports_error_after_closing(self):
+        st, pd = MagicMock(), MagicMock()
+        st.stop.side_effect = StopPage
+        st.columns.return_value = (MagicMock(), MagicMock())
+        pd.ExcelFile.return_value.sheet_names = ["Sheet1"]
+        pd.read_excel.return_value.empty = False
+        st.dataframe.side_effect = OverflowError("Python int too large to convert to C long")
+        with patch.dict(sys.modules, {"streamlit": st, "pandas": pd}):
+            with self.assertRaises(StopPage):
+                page_4.main()
+        st.error.assert_called_once()
+        pd.ExcelFile.return_value.__exit__.assert_called_once()
+
     def test_unreadable_sheet_list_closes_and_reports_error(self):
         from unittest.mock import PropertyMock
 
