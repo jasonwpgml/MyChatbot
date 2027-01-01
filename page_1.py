@@ -1,4 +1,5 @@
 import os
+import sqlite3
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -18,8 +19,14 @@ AVAILABLE_MODELS = [
 def format_time(utc_str):
     """DB의 UTC 시각 문자열을 로컬 시간 'YYYY-MM-DD HH:MM' 형식으로 변환한다."""
     try:
-        dt = datetime.strptime(utc_str, "%Y-%m-%d %H:%M:%S")
-        return dt.replace(tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+        try:
+            dt = datetime.strptime(utc_str, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            # 소수 초, 'T' 구분자, UTC 오프셋이 붙은 값도 SQLite에서 유효한 시각이다.
+            dt = datetime.fromisoformat(utc_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M")
     except (TypeError, ValueError, OverflowError, OSError):
         return "시간 정보 없음"
 
@@ -31,6 +38,10 @@ def main():
 
     st.title("💬 AI 챗봇")
     st.caption("저의 챗봇과 이야기를 나눠 보세요. 대화는 SQLite에 저장되어 다시 실행해도 유지됩니다.")
+
+    # 값이 비어 있는 환경 변수가 .env에 적힌 키를 가리지 않도록 미설정으로 취급한다.
+    if not os.environ.get("OPENAI_API_KEY", "").strip():
+        os.environ.pop("OPENAI_API_KEY", None)
 
     try:
         load_dotenv(encoding="utf-8-sig")
@@ -75,10 +86,13 @@ def main():
 
     # 선택된 채팅방 id는 session_state에 보관한다.
     # (삭제 등으로 더 이상 존재하지 않으면 첫 번째 방으로 되돌린다)
-    if (
-        "current_room_id" not in st.session_state
-        or st.session_state.current_room_id not in room_ids
-    ):
+    # 보고 있던 방이 다른 세션에서 삭제된 경우, 이번 실행에서 눌린 비우기/삭제 버튼은
+    # 사용자가 의도하지 않은 첫 번째 방을 대상으로 하게 되므로 실행하지 않는다.
+    selection_lost = (
+        "current_room_id" in st.session_state
+        and st.session_state.current_room_id not in room_ids
+    )
+    if "current_room_id" not in st.session_state or selection_lost:
         st.session_state.current_room_id = room_ids[0]
 
     # --- 사이드바: 모델 선택 + 채팅방 관리 (요구사항 4, 5) ---
@@ -114,9 +128,18 @@ def main():
         st.divider()
 
         # 대화 전체 비우기: 메시지만 삭제, 채팅방은 유지 (요구사항 5)
+        def warn_lost_selection():
+            st.warning(
+                "선택했던 채팅방이 이미 삭제되어 요청을 실행하지 않았습니다. "
+                "채팅방을 다시 선택해 주세요."
+            )
+
         if st.button("🧹 대화 전체 비우기", use_container_width=True):
-            db.clear_messages(selected_id)
-            st.rerun()
+            if selection_lost:
+                warn_lost_selection()
+            else:
+                db.clear_messages(selected_id)
+                st.rerun()
 
         # 채팅방 삭제: 방과 소속 메시지를 함께 삭제 (요구사항 4-5)
         # 단, 기본 채팅방은 삭제할 수 없다.
@@ -127,14 +150,28 @@ def main():
             disabled=is_default_room,
             help="기본 채팅방은 삭제할 수 없습니다." if is_default_room else None,
         ):
-            db.delete_chat_room(selected_id)
-            del st.session_state["current_room_id"]
-            st.rerun()
+            if selection_lost:
+                warn_lost_selection()
+            else:
+                db.delete_chat_room(selected_id)
+                del st.session_state["current_room_id"]
+                st.rerun()
 
     # --- 현재 채팅방의 대화 표시 ---
     # 화면의 기준은 session_state가 아니라 항상 DB다. (요구사항 2, 6)
     current_room_id = st.session_state.current_room_id
     st.subheader(f"🗨️ {room_names[current_room_id]}")
+
+    def save_message(role, content, model=None):
+        try:
+            db.add_message(current_room_id, role, content, model=model)
+        except sqlite3.IntegrityError:
+            # 응답을 기다리는 동안 다른 세션에서 채팅방이 삭제되면 외래 키 제약으로 저장이 거부된다.
+            st.error(
+                "채팅방이 삭제되어 메시지를 저장하지 못했습니다. "
+                "다른 채팅방을 선택해 주세요."
+            )
+            st.stop()
 
     for message in db.get_messages(current_room_id):
         # AI 답변/오류에는 어떤 모델이 생성했는지 시간과 함께 표시한다.
@@ -157,7 +194,7 @@ def main():
 
     if prompt and prompt.strip():
         # 1) 사용자 메시지를 DB에 저장하고 화면에 표시
-        db.add_message(current_room_id, "user", prompt)
+        save_message("user", prompt)
         with st.chat_message("user"):
             st.markdown(prompt)
             st.caption(datetime.now().strftime("%Y-%m-%d %H:%M"))
@@ -188,14 +225,14 @@ def main():
                     detail = str(error).replace(api_key, "[REDACTED]")
                     detail = detail.encode("utf-8", errors="backslashreplace").decode("utf-8")
                     error_text = f"API 호출에 실패했습니다: {detail}"
-                    db.add_message(current_room_id, "error", error_text, model=gpt_model)
                     st.error(error_text)
+                    save_message("error", error_text, model=gpt_model)
                     st.stop()
             st.markdown(answer)
             st.caption(f"{gpt_model} · " + datetime.now().strftime("%Y-%m-%d %H:%M"))
 
         # 3) AI 답변도 어떤 모델이 생성했는지와 함께 DB에 저장
-        db.add_message(current_room_id, "assistant", answer, model=gpt_model)
+        save_message("assistant", answer, model=gpt_model)
 
 
 if __name__ == "__main__":

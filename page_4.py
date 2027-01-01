@@ -16,6 +16,28 @@ def main():
         st.error(f"{message}: {detail}")
         st.stop()
 
+    def fit_large_integers(frame):
+        # pandas는 1E+30처럼 소수부가 없는 큰 수를 Python 정수로 읽는데,
+        # 64비트 범위를 넘는 정수는 표로 변환할 수 없으므로 실수로 바꾼다.
+        def fit(value):
+            if (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and not -2**63 <= value < 2**63
+            ):
+                try:
+                    return float(value)
+                except OverflowError:
+                    return str(value)
+            return value
+
+        frame = frame.copy()
+        for position, dtype in enumerate(frame.dtypes):
+            if dtype == object:
+                column = frame.iloc[:, position].map(fit)
+                frame.isetitem(position, column.infer_objects())
+        return frame
+
     try:
         excel_file = pd.ExcelFile(uploaded_file)
     except Exception as error:
@@ -47,7 +69,10 @@ def main():
         st.warning("선택한 시트에 데이터가 없습니다.")
     else:
         try:
-            st.dataframe(df, hide_index=True)
+            try:
+                st.dataframe(df, hide_index=True)
+            except OverflowError:
+                st.dataframe(fit_large_integers(df), hide_index=True)
         except (OverflowError, ValueError, TypeError) as error:
             report_error("시트 데이터를 표시할 수 없습니다", error)
 
